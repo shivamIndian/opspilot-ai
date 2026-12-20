@@ -1,0 +1,50 @@
+name: Scheduled Health & Readiness Check
+
+on:
+  schedule:
+    # Runs once daily at 06:00 UTC (11:30 AM IST) to verify API & DB readiness
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+jobs:
+  verify-production-health:
+    name: Verify Production API & Database Readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check Web Frontend Availability
+        run: |
+          status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://opspilot-ai-vert.vercel.app")
+          echo "Web Frontend HTTP Status: $status"
+          test "$status" -eq 200
+
+      - name: Wake Render API & Verify Database Readiness
+        run: |
+          READY_URL="https://opspilot-api-2au5.onrender.com/api/v1/health/ready"
+          max_attempts=4
+          attempt=1
+
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "Attempt $attempt/$max_attempts: Checking $READY_URL"
+            response=$(curl -sS -w "\n%{http_code}" --max-time 90 "$READY_URL" || true)
+            http_code=$(echo "$response" | tail -n1)
+            body=$(echo "$response" | sed '$d')
+
+            echo "HTTP Status: $http_code"
+            echo "Response Body: $body"
+
+            if [ "$http_code" = "200" ]; then
+              echo "API and PostgreSQL database are healthy and ready."
+              exit 0
+            fi
+
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              echo "Service may be cold-starting or recovering. Retrying in 15s..."
+              sleep 15
+            fi
+            attempt=$((attempt + 1))
+          done
+
+          echo "Readiness check failed after $max_attempts attempts."
+          exit 1
